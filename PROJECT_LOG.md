@@ -39,3 +39,6 @@
 - В новом репо добавлены: context-hook с подсказкой для каждой модели (`CONTEXT_HINT`), алиас-команда `/mac` (общий executor с `/deepfall`), self-contained `install.sh` (ищет/клонирует движок deepfall, ставит runtime, symlink, plugins + permissions allow в `opencode.json`), 18 node-тестов, README, PROJECT_LOG, MIT LICENSE.
 - Установка обновлена: `~/.config/opencode/plugins/deepfall` → новый репо; в `opencode.json` добавлен `permissions: [{"action":"deepfall","resource":"*","effect":"allow"}]`; OpenCode подхватил плагин без перезапуска (в `/api/command` появились `deepfall` и `mac`); live-проверка: `/mac doctor` на временной сессии и tool `deepfall` (fake:demo, verify:false) работают.
 - В deepfall README — ссылка на новый репо; папка `opencode-plugin/` из этого репо удалена (канонический источник — opencode-deepfall).
+
+### Кредит автору Freefall (2026-12-17)
+- В README, раздел Credits, явно указан автор исходной идеи: **Freefall — Boulanouar Walid ([@walidboulanouar](https://github.com/walidboulanouar))** со ссылкой на репозиторий; отмечено, что deepfall — независимая переработка под DeepSeek + Cloudflare/Hugging Face, не аффилированная с Freefall (MIT).

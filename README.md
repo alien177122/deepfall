@@ -220,7 +220,7 @@ uv run deepfall demo
 
 ## Credits
 
-- Inspired by [Freefall](https://github.com/walidboulanouar/freefall) — same command grammar philosophy and streaming-agent loop, with a different brain.
+- Inspired by [Freefall](https://github.com/walidboulanouar/freefall) by [Boulanouar Walid (@walidboulanouar)](https://github.com/walidboulanouar) — the original macOS voice + screen agent; same one-line command grammar philosophy and streaming-agent loop, with a different brain. Freefall is MIT-licensed; this project is independent and not affiliated with it.
 - Planning: [DeepSeek](https://www.deepseek.com/) API. Decision layer: [Cloudflare Workers AI decision models](https://developers.cloudflare.com/workers-ai/concepts/decision-models/) (Clef) and Jev, plus [Hugging Face Inference Providers](https://huggingface.co/docs/inference-providers) for chat-model judges.
 - Safety corpus: [Autonomous AI Agent Security Incidents of 2026](https://huggingface.co/datasets/doletskyisergey/autonomous-ai-agent-security-incidents-2026) by S. Doletskyi (CC-BY-4.0).
 
