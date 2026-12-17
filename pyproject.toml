@@ -1,0 +1,29 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "deepfall"
+version = "0.1.0"
+description = "Voice and screen agent for macOS: DeepSeek plans, Cloudflare Clef or Jev decides"
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "MIT" }
+dependencies = ["pillow>=10.0"]
+
+[project.optional-dependencies]
+macos = [
+  "pyobjc-framework-Quartz>=10.3",
+  "pyobjc-framework-ApplicationServices>=10.3",
+]
+dev = ["pytest>=8.0"]
+
+[project.scripts]
+deepfall = "deepfall.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["deepfall*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
