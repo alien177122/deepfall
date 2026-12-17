@@ -135,6 +135,24 @@ say "..." · note "..." · task add/activate/done · done "summary"
 
 **Events.** Every session writes a JSONL log to `~/Library/Application Support/Deepfall/sessions/` (override with `DEEPFALL_DATA`), alongside frames, crops and ink renders.
 
+## OpenCode plugin
+
+deepfall plugs into [OpenCode](https://opencode.ai) as a server plugin: a `deepfall` tool for the agent and a `/deepfall` slash command for you, live in every session of OpenCode Desktop and the TUI.
+
+```bash
+./opencode-plugin/install.sh              # symlinks the plugin + registers it in ~/.config/opencode/opencode.json
+```
+
+Then, right in the chat:
+
+```
+/deepfall открой Safari и покажи прогноз погоды в Астане
+/deepfall --mode drive --confirm открой Calculator и посчитай 12*8
+/deepfall doctor
+```
+
+The default mode is `guide` (annotations only, never sends input). After a run the step log is posted into the session and the agent can explain the result. OpenCode reloads the plugin live — no restart. See [`opencode-plugin/README.md`](opencode-plugin/README.md) for flags, options and CLI resolution.
+
 ## Project layout
 
 ```
@@ -155,6 +173,7 @@ deepfall/
   events.py     console + JSONL event log
   config.py     provider strings, keys, paths
   cli.py        run | demo | doctor | decide | commands
+opencode-plugin/ OpenCode server plugin: deepfall tool + /deepfall command, install.sh, node tests
 tests/          37 offline tests (pytest)
 ```
 
