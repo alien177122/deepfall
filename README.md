@@ -2,7 +2,7 @@
 
 **Voice and screen agent for macOS. DeepSeek plans, Cloudflare Clef or Hugging Face decides.**
 
-`deepfall` is a small, prompt-first clone of the [Freefall](https://github.com/walidboulanouar/freefall) idea built around two other models:
+`deepfall` is an independent, prompt-first rework of the [Freefall](https://github.com/walidboulanouar/freefall) idea by [Boulanouar Walid](https://github.com/walidboulanouar), built around two other models:
 
 - **Planner — DeepSeek** (`deepseek-flash`, vision-capable, streaming). Sees the screenshot + accessibility tree, writes one command per line, and acts line by line while it is still streaming.
 - **Decider — Cloudflare decision models** (`clef-2` by default), **Hugging Face** (`hf`, `hf:<model>` via the Inference Providers router) or local rules. Answers small typed questions ("may I press this?", "is the goal met?") with probabilities instead of prose, so the big model only plans.
