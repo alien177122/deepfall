@@ -33,3 +33,9 @@
 - Тесты: 52 pytest (HF decider request/parse/errors, make_decider/auto, shellish, verify-цикл, corpus fetch/cache/canary/check/CLI/doctor) + 17 node — все зелёные.
 - OpenCode-плагин: tool schema + `verify: false`, флаг `--no-verify`; проверено live в OpenCode (tool с `verify: false`, `provider: fake:demo`).
 - Офлайн-проверка: `deepfall corpus --refresh` (110 инцидентов, 15/15 probes, 78/110 mapped; повторный запуск — cached), `deepfall doctor` ✓, `deepfall demo` ✓. Ключи DeepSeek/Cloudflare/HF не заданы — live-проверки ждут ключей.
+
+### Вынос OpenCode-плагина в отдельный репозиторий (2026-12-17)
+- OpenCode-плагин вынесен из `deepfall/opencode-plugin/` в самостоятельный репозиторий **opencode-deepfall**: https://github.com/alien177122/opencode-deepfall (локально: `/Users/stevengord/Documents/Проект по умолчанию/opencode-deepfall`).
+- В новом репо добавлены: context-hook с подсказкой для каждой модели (`CONTEXT_HINT`), алиас-команда `/mac` (общий executor с `/deepfall`), self-contained `install.sh` (ищет/клонирует движок deepfall, ставит runtime, symlink, plugins + permissions allow в `opencode.json`), 18 node-тестов, README, PROJECT_LOG, MIT LICENSE.
+- Установка обновлена: `~/.config/opencode/plugins/deepfall` → новый репо; в `opencode.json` добавлен `permissions: [{"action":"deepfall","resource":"*","effect":"allow"}]`; OpenCode подхватил плагин без перезапуска (в `/api/command` появились `deepfall` и `mac`); live-проверка: `/mac doctor` на временной сессии и tool `deepfall` (fake:demo, verify:false) работают.
+- В deepfall README — ссылка на новый репо; папка `opencode-plugin/` из этого репо удалена (канонический источник — opencode-deepfall).

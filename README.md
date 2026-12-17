@@ -177,21 +177,14 @@ say "..." · note "..." · task add/activate/done · done "summary"
 
 ## OpenCode plugin
 
-deepfall plugs into [OpenCode](https://opencode.ai) as a server plugin: a `deepfall` tool for the agent and a `/deepfall` slash command for you, live in every session of OpenCode Desktop and the TUI.
+The OpenCode bridge lives in its own repository: **[opencode-deepfall](https://github.com/alien177122/opencode-deepfall)** — instant macOS control for any model in OpenCode (Desktop and TUI).
 
 ```bash
-./opencode-plugin/install.sh              # symlinks the plugin + registers it in ~/.config/opencode/opencode.json
+git clone https://github.com/alien177122/opencode-deepfall.git
+cd opencode-deepfall && ./install.sh --project /path/to/deepfall
 ```
 
-Then, right in the chat:
-
-```
-/deepfall открой Safari и покажи прогноз погоды в Астане
-/deepfall --mode drive --confirm открой Calculator и посчитай 12*8
-/deepfall doctor
-```
-
-The default mode is `guide` (annotations only, never sends input). After a run the step log is posted into the session and the agent can explain the result. OpenCode reloads the plugin live — no restart. See [`opencode-plugin/README.md`](opencode-plugin/README.md) for flags, options and CLI resolution.
+It registers the `deepfall` tool (tool calling and Code Mode), the `/deepfall` and `/mac` slash commands (they run without a model turn) and a context hint injected into every request. OpenCode reloads the plugin live — no restart. See the [opencode-deepfall README](https://github.com/alien177122/opencode-deepfall#readme) for flags, options and engine resolution.
 
 ## Project layout
 
@@ -214,7 +207,6 @@ deepfall/
   events.py     console + JSONL event log
   config.py     provider strings, keys, paths
   cli.py        run | demo | doctor | decide | corpus | commands
-opencode-plugin/ OpenCode server plugin: deepfall tool + /deepfall command, install.sh, node tests
 tests/          52 offline tests (pytest)
 ```
 
