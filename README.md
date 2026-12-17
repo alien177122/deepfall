@@ -1,11 +1,13 @@
 # deepfall
 
-**Voice and screen agent for macOS. DeepSeek plans, Cloudflare Clef decides.**
+**Voice and screen agent for macOS. DeepSeek plans, Cloudflare Clef or Hugging Face decides.**
 
 `deepfall` is a small, prompt-first clone of the [Freefall](https://github.com/walidboulanouar/freefall) idea built around two other models:
 
 - **Planner — DeepSeek** (`deepseek-flash`, vision-capable, streaming). Sees the screenshot + accessibility tree, writes one command per line, and acts line by line while it is still streaming.
-- **Decider — Cloudflare decision models** (`clef-2` by default). Answers small typed questions ("may I press this?", "is the goal met?") with probabilities instead of prose, so the big model only plans.
+- **Decider — Cloudflare decision models** (`clef-2` by default), **Hugging Face** (`hf`, `hf:<model>` via the Inference Providers router) or local rules. Answers small typed questions ("may I press this?", "is the goal met?") with probabilities instead of prose, so the big model only plans.
+- **Verification** — when the planner says `done`, the decider checks whether the goal is really met. If it disagrees, the planner gets feedback and keeps working instead of stopping. `--no-verify` turns this off.
+- **Safety corpus** — the latest AI-agent security incident dump from Hugging Face is the offline test corpus for the safety gate: `deepfall corpus --refresh` downloads it, `deepfall doctor` and `deepfall corpus --check` run the probes.
 
 Everything runs locally on your Mac. No keys are written to disk; they are read from the environment.
 
@@ -16,10 +18,13 @@ Everything runs locally on your Mac. No keys are written to disk; they are read 
                         grammar (strict, prose is skipped)
                           │
                           ▼
-                        safety gate (rules ─▶ Clef/Jev ─▶ you)
+                        safety gate (rules ─▶ Clef / Jev / HF ─▶ you)
                           │
                           ▼
                         executor ──▶ macOS (Quartz / CGEvent / Accessibility)
+                          │
+                          ▼
+                        done ──▶ decider verifies goal_met ──▶ feedback loop
 ```
 
 ## Install
@@ -63,16 +68,19 @@ deepfall run --mode drive "In Notes create a note titled Groceries with milk and
 | `CLOUDFLARE_ACCOUNT_ID` | Cloudflare decider | Cloudflare dashboard |
 | `CLOUDFLARE_API_TOKEN` | Cloudflare decider | API token with **Workers AI: Read** |
 | `CLOUDFLARE_GATEWAY_ID` | optional AI Gateway routing (Jev, logs, cache) | AI Gateway settings |
-| `DEEPFALL_DECIDER` | override the default decider (`clef-2`, `jev`, `local`, …) | — |
+| `HF_TOKEN` | Hugging Face decider (`hf`, `hf:<model>`) — also accepts `HUGGINGFACE_HUB_TOKEN` / `HUGGINGFACE_API_KEY` | <https://huggingface.co/settings/tokens> |
+| `DEEPFALL_HF_MODEL` | optional HF model override (default `Qwen/Qwen3-8B`; `provider` suffix like `:fastest` works) | — |
+| `DEEPFALL_DECIDER` | override what `auto` picks (`clef-2`, `hf`, `hf:<model>`, `local`, …) | — |
 
-No Cloudflare account? `--decider local` (the default when credentials are missing) still gives you the static safety gate and deterministic keyword rules. No DeepSeek key? `deepfall demo` uses a scripted planner.
+`--decider auto` picks `clef-2` when Cloudflare credentials exist, then `hf` when an HF token exists, then `local` rules. No keys at all? The static safety gate and deterministic keyword rules still work. No DeepSeek key? `deepfall demo` uses a scripted planner.
 
 ## CLI
 
 ```
 deepfall run GOAL...        run a goal
 deepfall demo               offline demo: scripted planner, local decider, synthetic screen
-deepfall doctor [--live]    check permissions, dependencies and API keys (--live calls the APIs once)
+deepfall doctor [--live]    permissions, dependencies, API keys (DeepSeek, Cloudflare, Hugging Face) and the safety corpus
+deepfall corpus [--refresh] [--check] [--json]   cyber-safety corpus from Hugging Face + safety gate probes
 deepfall decide ...         ask the decision model one typed question
 deepfall commands           print the command grammar the planner sees
 ```
@@ -83,7 +91,8 @@ Useful `run` flags:
 | --- | --- | --- |
 | `--mode dry-run\|background\|drive\|guide` | `dry-run` | `dry-run`: simulate everything; `guide`: annotate the screen with ink only; `background`: act without moving your cursor visibly where possible; `drive`: full pointer + keyboard control |
 | `--provider deepseek:deepseek-flash` | `deepseek:deepseek-flash` | planner; also `openai:*`, `openrouter:*`, or `ollama:model` for a local OpenAI-compatible server |
-| `--decider auto\|clef-2\|clef\|clef-flash\|clef-omni\|jev\|jev-1.14\|local\|off` | `auto` | decision model; `auto` picks `clef-2` when Cloudflare credentials exist, else `local` |
+| `--decider auto\|clef-2\|clef\|clef-flash\|clef-omni\|jev\|jev-1.14\|hf\|hf:<model>\|local\|off` | `auto` | decision model; `auto` picks `clef-2` with Cloudflare credentials, else `hf` with an HF token, else `local` |
+| `--no-verify` | off | skip the decider `goal_met` check after `done` |
 | `--thinking off\|low\|medium\|high` | `off` | DeepSeek thinking mode (`deepseek-flash` runs with thinking disabled by default for latency) |
 | `--paranoid` | off | ask the decider about every non-trivial action, not only medium/high risk |
 | `--yes` | off | confirm risky actions automatically (no keyboard prompt) |
@@ -109,10 +118,41 @@ deepfall decide --decider clef-2 --type choice --name team \
 
 Question types: `noul` (true/false probability), `choice` (one of the criteria), `score` (ordered criteria). Clef models (`@cf/cloudflare/clef*`) are called directly on Workers AI; `jev` / `jev-1.14` (`typesafe/jev`) go through the universal `/ai/run` endpoint and optionally an AI Gateway (`CLOUDFLARE_GATEWAY_ID`).
 
+**Hugging Face** (`--decider hf`, `hf:<model>`, or `auto` with `HF_TOKEN`) asks any chat model on the [Inference Providers router](https://router.huggingface.co/v1) for the same typed answers as strict JSON:
+
+```bash
+export HF_TOKEN=hf_...
+deepfall decide --decider hf --type noul \
+  --instructions "Is this support request urgent?" \
+  --state "Checkout has been failing for every customer for the last hour."
+deepfall decide --decider hf:Qwen/Qwen3-8B:fastest --type choice --name team \
+  --instructions "Which team should handle this invoice?" \
+  --criteria billing="Invoices and payments" support="Customer questions" \
+  --state "Invoice #1042 is overdue"
+```
+
+The model gets the state, the questions and a strict output contract (`{"p": 0.0-1.0}` for `noul`, `{"choice": "<key>", "p": ...}` for `choice`, `{"score": <index>}` for `score`). `DEEPFALL_HF_MODEL` changes the default model (`Qwen/Qwen3-8B`).
+
 Inside the agent loop the decider is asked two things:
 
 1. **confirm** — should this medium/high-risk action be allowed? (`noul`, state = frontmost app, command, risk reasons)
-2. **goal_met** — after a `done "summary"` line, does the action history actually satisfy the goal? (`noul`; if the decider disagrees, the planner gets feedback and keeps working)
+2. **goal_met** — after a `done "summary"` line, does the action history actually satisfy the goal? (`noul`)
+
+### Verification
+
+When the planner emits `done`, `Agent._verify` asks the decider `goal_met` with the goal and the recent action history:
+
+- **met** → the run finishes with `Result.verified = True`;
+- **not met** → the log shows `[decide] <decider>: goal may not be met (N%)`, the planner receives feedback ("verification says the goal is not met yet…") and a `VERIFY … continue` history line, and the loop keeps going until the step budget runs out (`Result.verified = False`, exit code 1);
+- decider off, `--no-verify`, or an API error → the planner's `done` stands (`verified = None`).
+
+The goal check costs one extra decider call per `done`; cheap decision models (Clef, a small HF model) keep the loop fast.
+
+### Safety corpus
+
+`deepfall corpus --refresh` downloads the latest public AI-agent security incident database from Hugging Face into the app data directory (`~/Library/Application Support/Deepfall/corpus`, never the repo) and `deepfall corpus --check` runs the static safety gate against 15 probe commands derived from real incidents (terminal exfiltration, `sudo rm -rf`, privileged containers, approval-bypass flags, secure fields, destructive clicks, system kill…). Each probe records how many incidents justify it, so a gap in `deepfall/safety.py` shows up as a concrete failing probe with example incident ids.
+
+The default source is [`doletskyisergey/autonomous-ai-agent-security-incidents-2026`](https://huggingface.co/datasets/doletskyisergey/autonomous-ai-agent-security-incidents-2026) (CC-BY-4.0, 110 incidents). Datasets whose README marks its values as a monitored canary trap are skipped and their payload is never downloaded. `deepfall doctor` shows the corpus status and probe results.
 
 ## How it works
 
@@ -159,7 +199,8 @@ The default mode is `guide` (annotations only, never sends input). After a run t
 deepfall/
   agent.py      capture → plan → gate → decide → execute loop, verification
   planner.py    DeepSeekPlanner (SSE streaming, vision), FakePlanner, LineSplitter
-  decider.py    CloudflareDecider (Clef/Jev), LocalDecider, make_decider
+  decider.py    CloudflareDecider (Clef/Jev), HuggingFaceDecider (router), LocalDecider, make_decider
+  corpus.py     Hugging Face cyber-incident corpus, safety gate probes, canary guard
   grammar.py    strict per-line command parser
   safety.py     risk classification + gate
   executor.py   runs commands (dry-run aware)
@@ -172,9 +213,9 @@ deepfall/
   http.py       JSON / SSE helpers
   events.py     console + JSONL event log
   config.py     provider strings, keys, paths
-  cli.py        run | demo | doctor | decide | commands
+  cli.py        run | demo | doctor | decide | corpus | commands
 opencode-plugin/ OpenCode server plugin: deepfall tool + /deepfall command, install.sh, node tests
-tests/          37 offline tests (pytest)
+tests/          52 offline tests (pytest)
 ```
 
 ## Development
@@ -188,7 +229,8 @@ uv run deepfall demo
 ## Credits
 
 - Inspired by [Freefall](https://github.com/walidboulanouar/freefall) — same command grammar philosophy and streaming-agent loop, with a different brain.
-- Planning: [DeepSeek](https://www.deepseek.com/) API. Decision layer: [Cloudflare Workers AI decision models](https://developers.cloudflare.com/workers-ai/concepts/decision-models/) (Clef) and Jev.
+- Planning: [DeepSeek](https://www.deepseek.com/) API. Decision layer: [Cloudflare Workers AI decision models](https://developers.cloudflare.com/workers-ai/concepts/decision-models/) (Clef) and Jev, plus [Hugging Face Inference Providers](https://huggingface.co/docs/inference-providers) for chat-model judges.
+- Safety corpus: [Autonomous AI Agent Security Incidents of 2026](https://huggingface.co/datasets/doletskyisergey/autonomous-ai-agent-security-incidents-2026) by S. Doletskyi (CC-BY-4.0).
 
 ## License
 

@@ -32,16 +32,17 @@ test("parseCommand: plain goal in Russian", () => {
 })
 
 test("parseCommand: flags before and after the goal", () => {
-  const p = parseCommand("--mode guide --steps 5 --seconds 30 --thinking low --decider local --paranoid --speak открой Safari")
+  const p = parseCommand("--mode guide --steps 5 --seconds 30 --thinking low --decider hf --paranoid --speak --no-verify открой Safari")
   assert.equal(p.kind, "run")
   assert.equal(p.request.goal, "открой Safari")
   assert.equal(p.request.mode, "guide")
   assert.equal(p.request.maxSteps, 5)
   assert.equal(p.request.maxSeconds, 30)
   assert.equal(p.request.thinking, "low")
-  assert.equal(p.request.decider, "local")
+  assert.equal(p.request.decider, "hf")
   assert.equal(p.request.paranoid, true)
   assert.equal(p.request.speak, true)
+  assert.equal(p.request.noVerify, true)
 
   const q = parseCommand("click the blue button --drive --confirm --verbose")
   assert.equal(q.request.goal, "click the blue button")
@@ -111,6 +112,7 @@ test("buildRunArgs: defaults, flags, and -- before the goal", () => {
       verbose: true,
       noAx: true,
       noInstant: true,
+      noVerify: true,
       thinking: "high",
       maxSteps: 4,
       maxSeconds: 45,
@@ -119,7 +121,7 @@ test("buildRunArgs: defaults, flags, and -- before the goal", () => {
   )
   assert.deepEqual(full.slice(0, 2), ["run", "--mode"])
   assert.equal(full[2], "drive")
-  for (const flag of ["--yes", "--paranoid", "--speak", "--verbose", "--no-ax", "--no-instant"]) {
+  for (const flag of ["--yes", "--paranoid", "--speak", "--verbose", "--no-ax", "--no-instant", "--no-verify"]) {
     assert.ok(full.includes(flag), `missing ${flag}`)
   }
   assert.equal(full[full.indexOf("--thinking") + 1], "high")
@@ -333,7 +335,7 @@ test("runDeepfall passes flags and goal to the CLI argv", async () => {
     chmodSync(fake, 0o755)
     const result = await runDeepfall(
       buildRunArgs(
-        { goal: "открой Safari", mode: "dry-run", confirm: true, maxSteps: 3, maxSeconds: 20, thinking: "low" },
+        { goal: "открой Safari", mode: "dry-run", confirm: true, maxSteps: 3, maxSeconds: 20, thinking: "low", noVerify: true },
         { mode: "guide", decider: "local" },
       ),
       { command: [fake] },
@@ -356,6 +358,7 @@ test("runDeepfall passes flags and goal to the CLI argv", async () => {
       "--thinking",
       "low",
       "--yes",
+      "--no-verify",
       "--",
       "открой Safari",
     ])

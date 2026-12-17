@@ -30,7 +30,7 @@ From the chat composer:
 /deepfall help
 ```
 
-Flags: `--mode guide|background|drive|dry-run`, `--decider auto|clef-2|clef|clef-flash|clef-omni|jev|local|off`, `--provider deepseek:deepseek-flash`, `--steps N`, `--seconds N`, `--thinking off|low|medium|high`, `--confirm` (`--yes`), `--paranoid`, `--speak`, `--verbose`, `--no-ax`, `--no-instant`. Shortcuts: `--dry-run`, `--guide`, `--drive`, `--background`.
+Flags: `--mode guide|background|drive|dry-run`, `--decider auto|clef-2|clef|clef-flash|clef-omni|jev|hf|hf:<model>|local|off`, `--provider deepseek:deepseek-flash`, `--steps N`, `--seconds N`, `--thinking off|low|medium|high`, `--confirm` (`--yes`), `--paranoid`, `--speak`, `--verbose`, `--no-ax`, `--no-instant`, `--no-verify`. Shortcuts: `--dry-run`, `--guide`, `--drive`, `--background`.
 
 After a run the step log is posted into the session as a synthetic message (with the goal, mode, exit code, transcript, session log path) and the agent can explain the result.
 
@@ -42,6 +42,7 @@ From the agent, the `deepfall` tool takes the same options as JSON:
 
 - `guide` (default) and `dry-run` never send input — annotations only / full simulation.
 - `background` and `drive` actually operate the Mac. Risky actions need confirmation; pass `confirm: true` only when the user approved.
+- The decision layer (Cloudflare Clef/Jev, Hugging Face via `decider: "hf"` / `"hf:<model>"`, or local rules) checks risky steps and verifies the goal after `done`; pass `verify: false` to skip the goal check.
 - Progress lines (`[plan]`, `[run]`, `[skip]`, `[risk]`, `[decide]`, `[say]`, `[done]`, `[error]`) stream into the tool's live status.
 - The run is aborted if the model call is cancelled, or with `/deepfall stop`.
 
@@ -64,7 +65,7 @@ The plugin starts the deepfall CLI from the repository checkout:
     "project": "/Users/you/path/to/deepfall",
     "mode": "guide",
     "decider": "auto",
-    "env": { "DEEPSEEK_API_KEY": "sk-..." }
+    "env": { "DEEPSEEK_API_KEY": "sk-...", "HF_TOKEN": "hf_...", "CLOUDFLARE_ACCOUNT_ID": "...", "CLOUDFLARE_API_TOKEN": "..." }
   }
 }
 ```

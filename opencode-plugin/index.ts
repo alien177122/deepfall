@@ -68,6 +68,7 @@ function requestFromTool(input: any): RunRequest {
   if (input.paranoid === true) req.paranoid = true
   if (input.speak === true) req.speak = true
   if (input.verbose === true) req.verbose = true
+  if (input.verify === false) req.noVerify = true
   return req
 }
 

@@ -233,3 +233,110 @@ def test_cli_doctor_smoke(capsys):
     out = capsys.readouterr().out
     assert "deepfall" in out and "Planner" in out and "Decider" in out
     assert code in (0, 1)
+
+
+class _TwoTurnPlanner(FakePlanner):
+    """Streams a different script on each planner turn and records turn feedback."""
+
+    def __init__(self, cfg, scripts):
+        super().__init__(cfg)
+        self.scripts = list(scripts)
+        self.feedbacks = []
+        self.seen_steps = []
+
+    def plan(self, turn):
+        from deepfall.planner import LineSplitter
+
+        self.feedbacks.append(turn.feedback)
+        self.seen_steps.append(turn.step)
+        self.turns += 1
+        text = self.scripts[min(self.turns - 1, len(self.scripts) - 1)]
+        splitter = LineSplitter()
+        yield from splitter.feed(text)
+        yield from splitter.flush()
+
+
+class _ScriptedDecider(LocalDecider):
+    name = "scripted"
+    model = "scripted"
+
+    def __init__(self, verdicts):
+        self.verdicts = list(verdicts)
+        self.calls = []
+
+    def goal_met(self, goal, actions):
+        from deepfall.decider import Answer
+
+        self.calls.append({"goal": goal, "actions": list(actions)})
+        value = self.verdicts.pop(0) if self.verdicts else True
+        p = 0.9 if value else 0.1
+        return Answer("noul", value, p, {"true": p, "false": 1 - p})
+
+
+def test_verify_rejection_feeds_back_and_continues(data_dir):
+    cfg = Config(provider="fake:custom", mode="dry-run", no_ax=True, max_steps=3, no_instant=True)
+    log = _log()
+    planner = _TwoTurnPlanner(
+        cfg,
+        ['say "attempt one"\ndone "first try"\n', 'say "attempt two"\ndone "really done"\n'],
+    )
+    decider = _ScriptedDecider([False, True])
+    agent = Agent(cfg, log, planner=planner, decider=decider, screen=DemoScreen(cfg))
+    result = agent.run("open Safari")
+    assert result.done is True
+    assert result.verified is True
+    assert result.steps == 2
+    assert len(decider.calls) == 2
+    assert any("VERIFY scripted says goal not met" in h for h in result.history)
+    assert planner.feedbacks[0] == ""
+    assert "verification says the goal is not met" in planner.feedbacks[1]
+    assert planner.seen_steps == [0, 1]
+    assert any("VERIFY" in action for action in decider.calls[1]["actions"])
+    log.close()
+
+
+def test_verify_rejection_on_last_step_fails(data_dir):
+    cfg = Config(provider="fake:custom", mode="dry-run", no_ax=True, max_steps=1, no_instant=True)
+    log = _log()
+    planner = _TwoTurnPlanner(cfg, ['done "premature"\n'])
+    decider = _ScriptedDecider([False])
+    agent = Agent(cfg, log, planner=planner, decider=decider, screen=DemoScreen(cfg))
+    result = agent.run("open Safari")
+    assert result.done is False
+    assert result.verified is False
+    assert result.exit_code == 1
+    assert result.steps == 1
+    assert len(decider.calls) == 1
+    log.close()
+
+
+def test_verify_disabled_skips_decider(data_dir):
+    cfg = Config(provider="fake:once", mode="dry-run", no_ax=True, max_steps=1, verify=False, no_instant=True)
+    log = _log()
+    decider = _ScriptedDecider([False])
+    agent = Agent(cfg, log, planner=FakePlanner(cfg), decider=decider, screen=DemoScreen(cfg))
+    result = agent.run("hello")
+    assert result.done is True
+    assert result.verified is None
+    assert decider.calls == []
+    log.close()
+
+
+def test_verify_error_is_treated_as_no_opinion(data_dir):
+    class BrokenDecider(LocalDecider):
+        name = "broken"
+
+        def goal_met(self, goal, actions):
+            raise RuntimeError("API down")
+
+    cfg = Config(provider="fake:once", mode="dry-run", no_ax=True, max_steps=1, no_instant=True)
+    log = _log()
+    agent = Agent(cfg, log, planner=FakePlanner(cfg), decider=BrokenDecider(), screen=DemoScreen(cfg))
+    result = agent.run("hello")
+    assert result.done is True
+    assert result.verified is None
+    log.close()
+    # without a decider there is nothing to verify either
+    agent2 = Agent(cfg, _log(), planner=FakePlanner(cfg), decider=None, screen=DemoScreen(cfg))
+    res = agent2.run("hello")
+    assert res.done is True and res.verified is None

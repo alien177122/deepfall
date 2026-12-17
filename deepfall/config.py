@@ -64,6 +64,7 @@ class Config:
     verbose: bool = False
     no_ax: bool = False
     no_instant: bool = False
+    verify: bool = True
 
     @property
     def vendor(self) -> str:

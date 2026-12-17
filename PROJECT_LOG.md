@@ -23,3 +23,13 @@
 - Проверено live через OpenCode API на временной сессии (удалена): `/deepfall doctor` и `/deepfall --mode dry-run --provider fake:demo --decider local ...` постят лог в сессию, конкурентный запуск отклоняется, `/deepfall stop` завершает процесс.
 - Обновлены `README.md` (секция OpenCode) и `opencode-plugin/README.md`.
 - Тесты: 37 pytest + 17 node — все зелёные. Коммит и push в origin/main.
+
+### Проверки v2: Hugging Face, цикл верификации, кибербез-корпус (2026-12-17)
+- `decider.py`: добавлен `HuggingFaceDecider` (Inference Providers router `https://router.huggingface.co/v1/chat/completions`, токен `HF_TOKEN` / `HUGGINGFACE_HUB_TOKEN` / `HUGGINGFACE_API_KEY`, модель по умолчанию `Qwen/Qwen3-8B`, override `DEEPFALL_HF_MODEL`, спецификация `hf:<model>`), строгий JSON-контракт для `noul`/`choice`/`score`, `parse_hf_answers`, `_extract_json_object`. `auto`: Cloudflare → Hugging Face → local; `DEEPFALL_DECIDER` переопределяет `auto`, явный флаг имеет приоритет.
+- `agent.py`: верификация после `done` стала гейтом: `_verify` возвращает `bool | None`; при отказе decider'а — запись `VERIFY … continue` в history, feedback планировщику, цикл продолжается; `Result.verified`; `Config.verify` + флаг `--no-verify`; ошибка decider'а трактуется как «нет мнения».
+- `safety.py`: расширен `SHELLISH` (pipe в `sh`/`wget`, `kill -9`, `docker run --privileged`, `kubectl exec/delete`, `ssh`/`scp`/`nc`, `printenv`, `env |`, `.ssh/`, `id_rsa`, `.env`, `.aws/`, `security find-*-password`, `--yolo` и др.).
+- `corpus.py` + CLI `deepfall corpus [--refresh] [--force] [--check] [--json]`: загружен датасет `doletskyisergey/autonomous-ai-agent-security-incidents-2026` (CC-BY-4.0, 110 инцидентов, revision `f9762071`) в `~/Library/Application Support/Deepfall/corpus` (вне репозитория); canary-guard пропускает датасеты с «research canary / monitored canary token» (например `evalbench-archive/exploitgym-2026-07`) и не скачивает их payload; 15 probe-команд для safety gate, маппинг на реальные инциденты (78/110), отчёт в `doctor`.
+- `doctor`: секции «Decider (Hugging Face)» (+ `--live` вопрос через HF) и «Safety corpus (Hugging Face)».
+- Тесты: 52 pytest (HF decider request/parse/errors, make_decider/auto, shellish, verify-цикл, corpus fetch/cache/canary/check/CLI/doctor) + 17 node — все зелёные.
+- OpenCode-плагин: tool schema + `verify: false`, флаг `--no-verify`; проверено live в OpenCode (tool с `verify: false`, `provider: fake:demo`).
+- Офлайн-проверка: `deepfall corpus --refresh` (110 инцидентов, 15/15 probes, 78/110 mapped; повторный запуск — cached), `deepfall doctor` ✓, `deepfall demo` ✓. Ключи DeepSeek/Cloudflare/HF не заданы — live-проверки ждут ключей.

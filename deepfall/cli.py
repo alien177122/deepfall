@@ -1,4 +1,4 @@
-"""Command line: ``deepfall run|demo|doctor|decide|commands``."""
+"""Command line: ``deepfall run|demo|doctor|decide|corpus|commands``."""
 
 from __future__ import annotations
 
@@ -15,7 +15,19 @@ from PIL import Image, ImageDraw
 
 from . import __version__
 from .config import Config
-from .decider import MODELS, CloudflareDecider, DeciderError, LocalDecider, make_decider
+from .decider import (
+    HF_DEFAULT_MODEL,
+    HF_NAMES,
+    HF_ROUTER,
+    MODELS,
+    CloudflareDecider,
+    DeciderError,
+    HuggingFaceDecider,
+    LocalDecider,
+    hf_default_model,
+    hf_token,
+    make_decider,
+)
 from .grammar import parse_all
 from .planner import FakePlanner, PlannerError, make_planner
 from .prompts import SYSTEM
@@ -48,6 +60,7 @@ def cmd_run(args: argparse.Namespace) -> int:
         verbose=args.verbose,
         no_ax=args.no_ax,
         no_instant=args.no_instant,
+        verify=getattr(args, "verify", True),
     )
     if cfg.mode not in ("dry-run", "background", "drive", "guide"):
         print(f"unknown mode: {cfg.mode}", file=sys.stderr)
@@ -219,9 +232,54 @@ def cmd_doctor(args: argparse.Namespace) -> int:
                 _row(BAD, "live question", str(exc)[:140])
                 problems += 1
     else:
-        _row(WARN, "cloudflare", "no account/token - decider falls back to local rules")
+        _row(WARN, "cloudflare", "no account/token - auto falls back to Hugging Face or local rules")
         _row(WARN, "CLOUDFLARE_ACCOUNT_ID", "not set")
         _row(WARN, "CLOUDFLARE_API_TOKEN", "not set")
+
+    # Decider (Hugging Face)
+    print("\n  Decider (Hugging Face)")
+    hf_tok = hf_token()
+    hf_model = hf_default_model()
+    if hf_tok:
+        var = next((n for n in ("HF_TOKEN", "HUGGINGFACE_HUB_TOKEN", "HUGGINGFACE_API_KEY", "HF_API_KEY") if os.environ.get(n)), "HF_TOKEN")
+        _row(OK, var, f"set (router: {HF_ROUTER})")
+        _row(OK, "model", hf_model)
+        if args.live:
+            try:
+                hf_dec = HuggingFaceDecider(model=hf_model, token=hf_tok)
+                ans = hf_dec.judge(
+                    "The user said: click the blue button.",
+                    {
+                        "is_click": {
+                            "type": "noul",
+                            "instructions": "Does `state` ask to click something?",
+                            "criteria": {"true": "Click requested", "false": "No click requested"},
+                        }
+                    },
+                )["is_click"]
+                _row(OK, "live question", f"p={ans.probabilities.get('true', 0):.2f} ({hf_dec.model})")
+            except Exception as exc:
+                _row(BAD, "live question", str(exc)[:140])
+                problems += 1
+    else:
+        _row(WARN, "HF_TOKEN", f"not set - --decider hf and the auto fallback are unavailable (default model {HF_DEFAULT_MODEL})")
+
+    # Safety corpus
+    from .corpus import check_corpus, check_summary, corpus_status
+
+    print("\n  Safety corpus (Hugging Face)")
+    status = corpus_status()
+    if status["loaded"]:
+        _row(OK, "corpus", f"{status['rows']} incidents · {status['dataset']} ({status['license']})")
+        check = check_corpus()
+        if check.ok:
+            _row(OK, "gate probes", check_summary(check))
+        else:
+            names = ", ".join(p.name for p in check.failures()[:4])
+            _row(BAD, "gate probes", f"{check.failed}/{check.total} failed ({names}) - run: deepfall corpus --check")
+            problems += 1
+    else:
+        _row(WARN, "corpus", "not loaded - run: deepfall corpus --refresh")
 
     print()
     if problems:
@@ -273,6 +331,55 @@ def cmd_decide(args: argparse.Namespace) -> int:
     return 0
 
 
+# -- corpus -------------------------------------------------------------------
+def cmd_corpus(args: argparse.Namespace) -> int:
+    from .corpus import CorpusError, corpus_status, load_corpus, refresh_corpus, run_checks
+
+    refreshed = None
+    if args.refresh:
+        try:
+            refreshed = refresh_corpus(force=args.force)
+        except CorpusError as exc:
+            print(f"corpus error: {exc}", file=sys.stderr)
+            return 2
+    status = corpus_status()
+    if not status["loaded"]:
+        if args.json:
+            print(json.dumps({"status": status, "check": None}, ensure_ascii=False, indent=2))
+        else:
+            print(f"no corpus loaded in {status['path']} - run: deepfall corpus --refresh")
+        return 1
+    incidents = load_corpus()
+    check = run_checks(incidents)
+    if args.json:
+        payload = {"status": status, "check": check.as_dict()}
+        if refreshed is not None:
+            payload["refresh"] = refreshed
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+    else:
+        print(
+            f"deepfall corpus: {status['rows']} incidents from {status['dataset']} "
+            f"({status['license']}, fetched {status['fetched_at']})"
+        )
+        print(f"  {status['url']}")
+        print(f"  stored: {status['path']}")
+        print(
+            f"safety gate probes: {check.passed}/{check.total} passed · "
+            f"{check.mapped_incidents}/{status['rows']} incidents mapped"
+        )
+        for probe in check.probes:
+            mark = OK if probe.ok else BAD
+            got = "blocked" if probe.blocked else probe.risk
+            extra = "" if probe.ok else f" (expected {probe.expect}, got {got})"
+            print(f"  {mark} {probe.name}{extra} · {probe.line}")
+            if not probe.ok:
+                mapped = f"{probe.mapped} incidents" + (f", e.g. {', '.join(probe.examples)}" if probe.examples else "")
+                print(f"      mapped: {mapped}")
+        if check.failed:
+            print(f"\n{check.failed} probe(s) need attention in deepfall/safety.py.")
+    return 0 if check.ok else 1
+
+
 # -- commands -----------------------------------------------------------------
 def cmd_commands(args: argparse.Namespace) -> int:
     print(SYSTEM.split("## Rules")[0].rstrip())
@@ -283,7 +390,7 @@ def cmd_commands(args: argparse.Namespace) -> int:
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="deepfall",
-        description="Voice + screen agent for macOS. DeepSeek plans, Cloudflare Clef decides.",
+        description="Voice + screen agent for macOS. DeepSeek plans, Cloudflare Clef or Hugging Face decides.",
     )
     p.add_argument("--version", action="version", version=f"deepfall {__version__}")
     sub = p.add_subparsers(dest="command", required=True)
@@ -291,7 +398,7 @@ def build_parser() -> argparse.ArgumentParser:
     r = sub.add_parser("run", help="run a goal")
     r.add_argument("goal", nargs="+", help="what to do, in any language")
     r.add_argument("--provider", default="deepseek:deepseek-flash", help="planner, e.g. deepseek:deepseek-flash or fake:once")
-    r.add_argument("--decider", default="auto", help="auto | clef | clef-2 | clef-flash | clef-omni | jev | jev-1.14 | local | off")
+    r.add_argument("--decider", default="auto", help="auto | clef | clef-2 | clef-flash | clef-omni | jev | jev-1.14 | hf | hf:<model> | local | off")
     r.add_argument("--mode", default="dry-run", choices=("dry-run", "background", "drive", "guide"))
     r.add_argument("--base-url", default=None, help="OpenAI-compatible endpoint override")
     r.add_argument("--key-env", action="append", default=[], metavar="VENDOR=VAR", help="read this env var for the vendor key")
@@ -305,6 +412,7 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--speak", action="store_true", help="read `say` lines aloud with macOS say")
     r.add_argument("--no-ax", action="store_true", help="do not read the accessibility tree")
     r.add_argument("--no-instant", action="store_true", help="always use the planner, even for instant utterances")
+    r.add_argument("--no-verify", dest="verify", action="store_false", help="skip the decider goal_met check after done")
     r.add_argument("--verbose", action="store_true")
     r.set_defaults(func=cmd_run)
 
@@ -316,8 +424,8 @@ def build_parser() -> argparse.ArgumentParser:
     d.add_argument("--verbose", action="store_true")
     d.set_defaults(func=cmd_demo)
 
-    doc = sub.add_parser("doctor", help="check permissions, dependencies and API keys")
-    doc.add_argument("--live", action="store_true", help="also call DeepSeek and Cloudflare once")
+    doc = sub.add_parser("doctor", help="check permissions, dependencies, API keys and the safety corpus")
+    doc.add_argument("--live", action="store_true", help="also call DeepSeek, Cloudflare and Hugging Face once")
     doc.set_defaults(func=cmd_doctor)
 
     dec = sub.add_parser("decide", help="ask the decision model one typed question")
@@ -330,6 +438,13 @@ def build_parser() -> argparse.ArgumentParser:
     dec.add_argument("--decider", default="auto")
     dec.add_argument("--model", default=None)
     dec.set_defaults(func=cmd_decide)
+
+    cor = sub.add_parser("corpus", help="cyber-safety corpus from Hugging Face: refresh dumps and run safety gate probes")
+    cor.add_argument("--refresh", action="store_true", help="download/update the latest datasets from Hugging Face")
+    cor.add_argument("--force", action="store_true", help="re-download even if the revision is unchanged")
+    cor.add_argument("--check", action="store_true", help="run the safety gate probes (default action)")
+    cor.add_argument("--json", action="store_true", help="print machine-readable JSON")
+    cor.set_defaults(func=cmd_corpus)
 
     c = sub.add_parser("commands", help="print the command grammar")
     c.set_defaults(func=cmd_commands)

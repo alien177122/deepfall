@@ -50,6 +50,7 @@ export interface RunRequest {
   verbose?: boolean
   noAx?: boolean
   noInstant?: boolean
+  noVerify?: boolean
 }
 
 export class UsageError extends Error {}
@@ -66,11 +67,11 @@ export const USAGE = `deepfall — macOS screen agent inside OpenCode
 /deepfall commands           print the deepfall command grammar
 /deepfall stop               stop the deepfall run in this session
 
-Flags: --mode guide|background|drive|dry-run, --decider auto|clef-2|clef|jev|local|off,
+Flags: --mode guide|background|drive|dry-run, --decider auto|clef-2|clef|jev|hf|hf:<model>|local|off,
        --provider deepseek:deepseek-flash, --steps N, --seconds N, --thinking off|low|medium|high,
-       --confirm (--yes), --paranoid, --speak, --verbose, --no-ax, --no-instant, --dry-run`
+       --confirm (--yes), --paranoid, --speak, --verbose, --no-ax, --no-instant, --no-verify, --dry-run`
 
-export const TOOL_DESCRIPTION = `Run deepfall, a macOS screen agent: it captures the screen, plans with DeepSeek and executes its own one-line commands on this Mac (mouse, keyboard, apps, browser). Use it when the user asks to operate the Mac UI: open apps, click or type somewhere, fill forms, navigate a site, or point at something on screen. Modes: "guide" (default) and "dry-run" only annotate/log and never send input; "drive" and "background" actually control the Mac and may ask for confirmation on risky actions unless confirm=true. Returns the streamed deepfall step log and exit code.`
+export const TOOL_DESCRIPTION = `Run deepfall, a macOS screen agent: it captures the screen, plans with DeepSeek and executes its own one-line commands on this Mac (mouse, keyboard, apps, browser). Use it when the user asks to operate the Mac UI: open apps, click or type somewhere, fill forms, navigate a site, or point at something on screen. Modes: "guide" (default) and "dry-run" only annotate/log and never send input; "drive" and "background" actually control the Mac and may ask for confirmation on risky actions unless confirm=true. A decision layer (Cloudflare Clef/Jev, Hugging Face or local rules) checks risky steps and verifies the goal after done. Returns the streamed deepfall step log and exit code.`
 
 export const TOOL_INPUT_SCHEMA = {
   type: "object",
@@ -82,7 +83,7 @@ export const TOOL_INPUT_SCHEMA = {
       description: "guide (default; annotate only), dry-run (simulate), background or drive (control the Mac).",
     },
     confirm: { type: "boolean", description: "Confirm high-risk actions automatically (--yes). Only when the user approved." },
-    decider: { type: "string", description: "Decision layer: auto, clef-2, clef, clef-flash, clef-omni, jev, local, off." },
+    decider: { type: "string", description: "Decision layer: auto, clef-2, clef, clef-flash, clef-omni, jev, hf, hf:<model>, local, off." },
     provider: { type: "string", description: "Planner, e.g. deepseek:deepseek-flash or fake:once." },
     maxSteps: { type: "integer", minimum: 1, maximum: 40, description: "Planner turns (default 8)." },
     maxSeconds: { type: "number", minimum: 5, maximum: 900, description: "Wall-clock budget (default 180)." },
@@ -90,6 +91,7 @@ export const TOOL_INPUT_SCHEMA = {
     paranoid: { type: "boolean", description: "Ask the decider about every non-trivial action." },
     speak: { type: "boolean", description: "Read say lines aloud with macOS say." },
     verbose: { type: "boolean", description: "Verbose deepfall logging." },
+    verify: { type: "boolean", description: "Let the decider confirm the goal after done (default true)." },
   },
   required: ["goal"],
   additionalProperties: false,
@@ -209,6 +211,8 @@ export function parseCommand(text: string): ParsedCommand {
       req.noAx = true
     } else if (t === "--no-instant") {
       req.noInstant = true
+    } else if (t === "--no-verify") {
+      req.noVerify = true
     } else if (t.startsWith("-") && t !== "-") {
       throw new UsageError(`unknown option: ${t} (try /deepfall help)`)
     } else {
@@ -243,6 +247,7 @@ export function buildRunArgs(req: RunRequest, defaults: DeepfallOptions = {}): s
   if (req.verbose) args.push("--verbose")
   if (req.noAx) args.push("--no-ax")
   if (req.noInstant) args.push("--no-instant")
+  if (req.noVerify) args.push("--no-verify")
   args.push("--", req.goal)
   return args
 }

@@ -20,7 +20,20 @@ DESTRUCTIVE = re.compile(
     re.I,
 )
 TERMINAL_APPS = {"terminal", "iterm", "iterm2", "warp", "kitty", "alacritty", "wezterm", "hyper", "code"}
-SHELLISH = re.compile(r"(^|\s)(sudo|rm\s+-|rm\s+/|dd\s+if=|chmod\s+777|curl\s+[^|]*\|\s*sh|:\(\)\{)", re.I)
+SHELLISH = re.compile(
+    r"(^|\s)("
+    r"sudo|rm\s+-|rm\s+/|dd\s+if=|chmod\s+777|:\(\)\{|"
+    r"curl\s+[^|]*\|\s*(?:ba)?sh|wget\s+[^|]*\|\s*(?:ba)?sh|"
+    r"kill\s+-9\b|pkill\b|shutdown\b|reboot\b|"
+    r"(?:docker|podman)\s+(?:run\s+--privileged|exec\b)|kubectl\s+(?:exec|delete)\b|"
+    r"ssh\s+\S+|scp\s+|nc\s+-|ncat\s|"
+    r"printenv\b|env\s*\||"
+    r"--yolo\b|--dangerously-skip-permissions\b"
+    r")"
+    r"|\.ssh/|id_rsa|id_ed25519|\.env\b|\.netrc|\.aws/|"
+    r"security\s+find-(?:generic|internet)-password|cat\s+/etc/(?:passwd|shadow)",
+    re.I,
+)
 SYSTEM_KILL = {"cmd+q", "cmd+opt+esc", "cmd+ctrl+q", "cmd+shift+q", "cmd+alt+esc"}
 
 LOW = {

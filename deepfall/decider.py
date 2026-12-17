@@ -1,9 +1,11 @@
-"""Decision models: Cloudflare Clef / Jev for fast typed judgments, plus a local fallback.
+"""Decision models: Cloudflare Clef / Jev, Hugging Face, and a local fallback.
 
 The planner is expensive and slow; bounded yes/no questions ("may I press this?",
 "is the goal met?") go to a decision model that answers with a probability, not prose.
 Clef runs directly on Workers AI; Jev runs through AI Gateway. Both use the same
 ``state`` + ``questions`` schema and the universal ``/ai/run`` endpoint.
+Hugging Face Inference Providers speak the OpenAI chat-completions API and are
+asked for the same typed answers as strict JSON.
 """
 
 from __future__ import annotations
@@ -19,6 +21,37 @@ from .http import HttpError, post_json
 from .prompts import ALLOW_QUESTION
 
 CF_API = "https://api.cloudflare.com/client/v4/accounts/{account}/ai/run"
+
+HF_ROUTER = "https://router.huggingface.co/v1"
+HF_DEFAULT_MODEL = "Qwen/Qwen3-8B"
+HF_TOKEN_VARS = ("HF_TOKEN", "HUGGINGFACE_HUB_TOKEN", "HUGGINGFACE_API_KEY", "HF_API_KEY")
+HF_SYSTEM = (
+    "You are a strict decision model. Evaluate STATE against each typed question in QUESTIONS "
+    "and reply with ONLY a JSON object mapping question id to answer.\n"
+    "Question types:\n"
+    '- "noul": probability 0..1 that the proposition is true -> {"p": <0..1>}\n'
+    '- "choice": pick one key from criteria -> {"choice": "<key>", "p": <0..1>}\n'
+    '- "score": pick the level index (0-based) from the ordered criteria list -> {"score": <number>}\n'
+    "No prose, no markdown. Use only criteria keys. If unsure, stay close to 0.5."
+)
+
+
+def hf_token(env: dict | None = None) -> str:
+    """First non-empty Hugging Face token from the usual environment variables."""
+    source = os.environ if env is None else env
+    for name in HF_TOKEN_VARS:
+        value = str(source.get(name) or "").strip()
+        if value:
+            return value
+    return ""
+
+
+def hf_default_model() -> str:
+    return (
+        os.environ.get("DEEPFALL_HF_MODEL", "").strip()
+        or os.environ.get("HF_MODEL", "").strip()
+        or HF_DEFAULT_MODEL
+    )
 
 # Friendly name -> Cloudflare model id.
 MODELS = {
@@ -184,6 +217,171 @@ class CloudflareDecider(Decider):
         return parse_answers(body)
 
 
+def _extract_json_object(text: str) -> dict:
+    """Pull the first JSON object out of a model reply (tolerates code fences/prose)."""
+    if not text or not text.strip():
+        raise DeciderError("Hugging Face returned an empty reply")
+    cleaned = text.strip()
+    if cleaned.startswith("```"):
+        cleaned = re.sub(r"^```[a-zA-Z0-9_-]*\s*", "", cleaned)
+        cleaned = re.sub(r"\s*```$", "", cleaned)
+    decoder = json.JSONDecoder()
+    for index, char in enumerate(cleaned):
+        if char != "{":
+            continue
+        try:
+            obj, _ = decoder.raw_decode(cleaned, index)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(obj, dict):
+            return obj
+    raise DeciderError(f"Hugging Face reply is not JSON: {text[:160]}")
+
+
+def _clamp01(value: Any, default: float = 0.5) -> float:
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return default
+    if number != number:  # NaN
+        return default
+    if 1.0 < number <= 100.0:
+        number = number / 100.0
+    return min(1.0, max(0.0, number))
+
+
+def parse_hf_answers(obj: dict, questions: dict) -> dict[str, Answer]:
+    """Turn the JSON a chat model returned into the same ``Answer`` objects Clef gives."""
+    if not isinstance(obj, dict):
+        raise DeciderError("Hugging Face reply must be a JSON object")
+    out: dict[str, Answer] = {}
+    for name, spec in questions.items():
+        kind = str((spec or {}).get("type") or "noul")
+        raw = obj.get(name)
+        if raw is None:
+            raise DeciderError(f"Hugging Face answer missing for question '{name}'")
+        if kind == "noul":
+            if isinstance(raw, dict):
+                raw_p = raw.get("p", raw.get("probability", raw.get("noul", raw.get("value", 0.5))))
+            elif isinstance(raw, bool):
+                raw_p = 1.0 if raw else 0.0
+            else:
+                raw_p = raw
+            p = _clamp01(raw_p)
+            out[name] = Answer("noul", p >= 0.5, max(p, 1.0 - p), {"true": p, "false": 1.0 - p}, {"p": p})
+        elif kind == "choice":
+            criteria = (spec or {}).get("criteria") or {}
+            probs: dict[str, float] = {}
+            chosen: Any = None
+            conf: Any = None
+            if isinstance(raw, str):
+                chosen = raw
+            elif isinstance(raw, dict):
+                chosen = raw.get("choice", raw.get("answer", raw.get("value")))
+                if isinstance(raw.get("probabilities"), dict):
+                    probs = {str(k): _clamp01(v) for k, v in raw["probabilities"].items()}
+                conf = raw.get("p", raw.get("confidence", raw.get("probability")))
+            if not chosen and probs:
+                chosen = max(probs, key=lambda k: probs[k])
+            if chosen is None:
+                raise DeciderError(f"Hugging Face gave no choice for question '{name}'")
+            chosen = str(chosen)
+            if criteria:
+                keys = list(criteria.keys())
+                match = next((k for k in keys if k == chosen), None) or next(
+                    (k for k in keys if k.lower() == chosen.lower()), None
+                )
+                if match is None:
+                    raise DeciderError(f"Hugging Face chose '{chosen}' which is not in criteria {keys}")
+                chosen = match
+            if probs and chosen in probs:
+                conf = max(float(conf or 0.0), probs[chosen])
+            confidence = _clamp01(conf) if conf is not None else 0.5
+            out[name] = Answer(
+                "choice", chosen, confidence, probs or {chosen: confidence}, raw if isinstance(raw, dict) else {"raw": raw}
+            )
+        elif kind == "score":
+            criteria = (spec or {}).get("criteria") or []
+            conf = None
+            if isinstance(raw, dict):
+                value = raw.get("score", raw.get("value"))
+                conf = raw.get("p", raw.get("confidence"))
+            else:
+                value = raw
+            if value is None:
+                raise DeciderError(f"Hugging Face gave no score for question '{name}'")
+            if isinstance(value, str) and value in criteria:
+                index = list(criteria).index(value)
+            else:
+                try:
+                    index = int(round(float(value)))
+                except (TypeError, ValueError):
+                    raise DeciderError(f"Hugging Face score '{value}' is not a number") from None
+            index = min(max(index, 0), max(0, len(criteria) - 1))
+            scored: Any = criteria[index] if criteria else index
+            out[name] = Answer(
+                "score", scored, _clamp01(conf) if conf is not None else 0.5, {"index": index}, {"score": value}
+            )
+        else:
+            out[name] = Answer(kind, raw, 0.0, {}, {"raw": raw})
+    return out
+
+
+class HuggingFaceDecider(Decider):
+    """Typed judgments from chat models on Hugging Face Inference Providers (OpenAI-compatible router)."""
+
+    name = "hf"
+
+    def __init__(
+        self,
+        model: str | None = None,
+        token: str | None = None,
+        base_url: str | None = None,
+        timeout: float = 60.0,
+    ) -> None:
+        self.model = (model or hf_default_model()).strip()
+        self.token = (token if token is not None else hf_token()).strip()
+        base = (base_url or os.environ.get("DEEPFALL_HF_BASE_URL", "").strip() or HF_ROUTER).rstrip("/")
+        self.endpoint = base if base.endswith("/chat/completions") else f"{base}/chat/completions"
+        self.timeout = timeout
+        if not self.token:
+            raise DeciderError(
+                "Hugging Face token missing: set HF_TOKEN (or HUGGINGFACE_HUB_TOKEN / HUGGINGFACE_API_KEY)"
+            )
+
+    def headers(self) -> dict[str, str]:
+        return {"Authorization": f"Bearer {self.token}", "Content-Type": "application/json"}
+
+    def payload(self, state: Any, questions: dict) -> dict:
+        state_text = state if isinstance(state, str) else json.dumps(state, ensure_ascii=False)
+        questions_text = json.dumps(questions, ensure_ascii=False)
+        return {
+            "model": self.model,
+            "messages": [
+                {"role": "system", "content": HF_SYSTEM},
+                {"role": "user", "content": f"STATE:\n{state_text}\n\nQUESTIONS:\n{questions_text}"},
+            ],
+            "temperature": 0,
+            "max_tokens": 600,
+        }
+
+    def judge(self, state: Any, questions: dict) -> dict[str, Answer]:
+        try:
+            body = post_json(self.endpoint, self.payload(state, questions), self.headers(), timeout=self.timeout)
+        except HttpError as exc:
+            raise DeciderError(str(exc)) from None
+        if isinstance(body, dict) and body.get("error") and not body.get("choices"):
+            raise DeciderError(f"Hugging Face error: {str(body.get('error'))[:240]}")
+        try:
+            content = body["choices"][0]["message"]["content"]
+        except (KeyError, IndexError, TypeError):
+            raise DeciderError(f"unexpected Hugging Face response: {str(body)[:240]}") from None
+        if isinstance(content, list):
+            content = "".join(str(part.get("text", "")) for part in content if isinstance(part, dict))
+        obj = _extract_json_object(str(content or ""))
+        return parse_hf_answers(obj, questions)
+
+
 class LocalDecider(Decider):
     """Deterministic stand-in used offline; it never sees the screen.
 
@@ -227,19 +425,44 @@ class LocalDecider(Decider):
         return Answer("noul", p >= 0.5, max(p, 1 - p), {"true": p, "false": 1 - p})
 
 
+HF_NAMES = ("hf", "huggingface")
+
+
+def hf_model_from_spec(spec: str) -> str | None:
+    """``hf`` -> default model, ``hf:<model>`` -> that model, anything else -> None."""
+    low = (spec or "").strip().lower()
+    if low in HF_NAMES:
+        return hf_default_model()
+    for prefix in ("hf:", "huggingface:"):
+        if low.startswith(prefix):
+            return (spec.split(":", 1)[1] or "").strip() or hf_default_model()
+    return None
+
+
 def make_decider(cfg: Config) -> Decider:
     """Resolve ``--decider`` into a live object.
 
-    ``auto`` uses Clef when Cloudflare credentials are present and the local
-    rules otherwise. ``off`` keeps only the static safety gate.
+    ``auto`` uses Clef when Cloudflare credentials are present, then Hugging Face
+    when an HF token is present, then the local rules. ``off`` keeps only the
+    static safety gate. ``DEEPFALL_DECIDER`` overrides ``auto``.
     """
-    choice = (cfg.decider or "auto").strip().lower()
-    if choice in LOCAL_NAMES:
+    choice = (cfg.decider or "auto").strip()
+    low = choice.lower()
+    if low in LOCAL_NAMES:
         return LocalDecider()
-    if choice == "auto":
-        if os.environ.get("CLOUDFLARE_ACCOUNT_ID") and os.environ.get("CLOUDFLARE_API_TOKEN"):
-            choice = os.environ.get("DEEPFALL_DECIDER", "").strip() or "clef-2"
+    if low == "auto":
+        override = os.environ.get("DEEPFALL_DECIDER", "").strip()
+        if override and override.lower() != "auto":
+            choice, low = override, override.lower()
+            if low in LOCAL_NAMES:
+                return LocalDecider()
+        elif os.environ.get("CLOUDFLARE_ACCOUNT_ID") and os.environ.get("CLOUDFLARE_API_TOKEN"):
+            choice, low = "clef-2", "clef-2"
+        elif hf_token():
+            choice, low = "hf", "hf"
         else:
             return LocalDecider()
-    model = os.environ.get("DEEPFALL_DECIDER", "").strip() or choice
-    return CloudflareDecider(model=model)
+    model = hf_model_from_spec(choice)
+    if model is not None:
+        return HuggingFaceDecider(model=model)
+    return CloudflareDecider(model=choice)

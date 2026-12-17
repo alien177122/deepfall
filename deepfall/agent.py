@@ -27,6 +27,7 @@ class Result:
     steps: int
     history: list[str]
     exit_code: int = 0
+    verified: bool | None = None  # None = no decider / verification disabled
 
 
 class Agent:
@@ -212,6 +213,7 @@ class Agent:
                 return Result(True, 1, self.history)
 
         done = False
+        verified: bool | None = None
         steps = 0
         for step in range(max(1, self.cfg.max_steps)):
             if time.time() - started > self.cfg.max_seconds:
@@ -220,7 +222,7 @@ class Agent:
             steps = step + 1
             frame = self._prepare_frame(force=True)
             if frame is None:
-                return Result(False, steps, self.history, exit_code=2)
+                return Result(False, steps, self.history, exit_code=2, verified=verified)
             elements = self._snapshot_elements()
             self.current_app = self._frontmost()
             turn = Turn(
@@ -244,14 +246,26 @@ class Agent:
                         self.log.emit("plan", cmd.raw)
                     outcome = self._run_command(cmd)
                     if outcome.done:
+                        verdict = self._verify(goal)
+                        if verdict is False:
+                            # The decider disagrees with the planner: keep working with feedback.
+                            verified = False
+                            name = self.decider.name if self.decider else "decider"
+                            self.history.append(f"VERIFY {name} says goal not met; continue")
+                            self.feedback = (
+                                "verification says the goal is not met yet. Look at the screen and history, "
+                                "fix what is missing, and emit done only when the goal is really reached."
+                            )
+                            break
                         done = True
+                        verified = verdict
                         break
             except PlannerError as exc:
                 self.log.emit("error", f"planner failed: {exc}")
-                return Result(False, steps, self.history, exit_code=2)
+                return Result(False, steps, self.history, exit_code=2, verified=verified)
             except KeyboardInterrupt:
                 self.log.emit("info", "interrupted")
-                return Result(False, steps, self.history, exit_code=130)
+                return Result(False, steps, self.history, exit_code=130, verified=verified)
 
             if done:
                 break
@@ -262,22 +276,27 @@ class Agent:
 
         if not done:
             self.log.emit("info", f"stopped after {steps} step(s) without done")
-        else:
-            self._verify(goal)
-        return Result(done, steps, self.history, exit_code=0 if done else 1)
+        return Result(done, steps, self.history, exit_code=0 if done else 1, verified=verified)
 
-    def _verify(self, goal: str) -> None:
-        if self.decider is None:
-            return
+    def _verify(self, goal: str) -> bool | None:
+        """Ask the decider whether the goal is really met.
+
+        Returns True (met), False (not met: the planner gets feedback and keeps
+        working), or None when verification is off or the decider has no opinion.
+        """
+        if self.decider is None or not self.cfg.verify:
+            return None
         try:
             answer = self.decider.goal_met(goal, self.history)
-            self.log.emit(
-                "decide",
-                f"{self.decider.name}: goal {'looks met' if answer.value else 'may not be met'} "
-                f"({answer.confidence:.0%})",
-            )
         except Exception as exc:
             self.log.emit("info", f"goal check skipped: {exc}")
+            return None
+        self.log.emit(
+            "decide",
+            f"{self.decider.name}: goal {'looks met' if answer.value else 'may not be met'} "
+            f"({answer.confidence:.0%})",
+        )
+        return bool(answer.value)
 
     def close(self) -> None:
         try:
